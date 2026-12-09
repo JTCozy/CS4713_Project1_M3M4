@@ -394,7 +394,7 @@ static void input_task(void);
 static void display_task(void);
 static void report_task(void);
 
-#define LOAD_UNIT_ITERS 20000u  /* one unit; its length is measured, not chosen */
+#define LOAD_UNIT_ITERS 3000u  /* one unit; its length is measured, not chosen */
 static unsigned int load_units = 0;
 static void load_task(void);
 

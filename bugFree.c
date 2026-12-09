@@ -4,7 +4,7 @@
 /* ==================== SHARED HARDWARE BLOCK (KEEP IDENTICAL ACROSS V1, V2, V3) ==================== */
 #define LEDR        (*(volatile uint32_t *)0xFF200000) // LEDs
 #define HEXDISP     (*(volatile uint32_t *)0xFF200020) // hex display
-#define SW          (*(volatile uint32_t *)0xFF200040) // switches (FIXED: was 0xFF200000)
+#define SW          (*(volatile uint32_t *)0xFF200040) // switches
 #define UART_DATA   (*(volatile uint32_t *)0xFF201000) // uart data address
 #define UART_CTRL   (*(volatile uint32_t *)0xFF201004) // uart control address
 
@@ -94,6 +94,53 @@ static void show_hex(uint32_t v, uint32_t u)      /* HEX3..HEX0 */
 }
 /* ==================== END SHARED HARDWARE BLOCK ==================== */
 
+//-------------------Non-Blocking UART Ring Buffer-------------------//
+#define TX_BUFSIZE 512u
+static char tx_buf[TX_BUFSIZE];
+static volatile uint32_t tx_head = 0;
+static volatile uint32_t tx_tail = 0;
+
+static void nb_putc(char c)
+{
+    uint32_t next = (tx_head + 1u) % TX_BUFSIZE;
+    if (next == tx_tail) return; /* never block if buffer is full */
+    tx_buf[tx_head] = c;
+    tx_head = next;
+}
+
+static void nb_puts(const char *s)
+{
+    while (*s) nb_putc(*s++);
+}
+
+static void nb_put_dec(uint32_t v)
+{
+    char b[11];
+    int i = 10;
+    b[i] = 0;
+    do {
+        b[--i] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v);
+    nb_puts(&b[i]);
+}
+
+static void nb_kv(const char *s, uint32_t v)
+{
+    nb_puts(s);
+    nb_put_dec(v);
+}
+
+static void uart_drain(void)
+{
+    uint32_t space = (UART_CTRL >> 16) & 0xFFFFu;
+    while (space > 0u && tx_head != tx_tail) {
+        UART_DATA = (uint32_t)(uint8_t)tx_buf[tx_tail];
+        tx_tail = (tx_tail + 1u) % TX_BUFSIZE;
+        space--;
+    }
+}
+
 /* ---- GIC: CPU interface (GICC) and distributor (GICD) ---- */
 #define GICC_CTLR   (*(volatile uint32_t *)0xFFFEC100)   /* CPU interface on */
 #define GICC_PMR    (*(volatile uint32_t *)0xFFFEC104)   /* priority mask     */
@@ -164,7 +211,6 @@ uint32_t tempTime = 0;
 static void update_display(void)
 {
     /* G3: HEX3-2 is reaction time of last press in hundredths of a second (capped at 99) */
-    /* 1 hundredth of a second = 10 ms = 1,000,000 ticks */
     uint32_t hundredths = reactionTime / (10u * TICKS_PER_MS);
     if (hundredths > 99u) tempTime = 99u;
     else tempTime = hundredths;
@@ -297,11 +343,11 @@ uint32_t pb_err_max  = 0; /* max playback ON timing error vs 500 ms, hw_ticks */
 
 static void logState(void)
 {
-    puts_("State: "); puts_(stateName(gameState));
-    puts_("; Round: "); put_dec(roundNum);
-    puts_("; LastReact(ticks): "); put_dec(reactionTime);
-    puts_("; LongestLoop(ms): "); put_dec(longestLoop);
-    putc_('\n');
+    nb_puts("State: "); nb_puts(stateName(gameState));
+    nb_puts("; Round: "); nb_put_dec(roundNum);
+    nb_puts("; LastReact(ticks): "); nb_put_dec(reactionTime);
+    nb_puts("; LongestLoop(ms): "); nb_put_dec(longestLoop);
+    nb_putc('\n');
 }
 
 uint32_t maxReact = 0, sumReact = 0, totalPresses = 0, score = 0;
@@ -309,10 +355,10 @@ uint32_t maxReact = 0, sumReact = 0, totalPresses = 0, score = 0;
 static void logGameover(void)
 {
     uint32_t meanReact = (totalPresses > 0) ? (sumReact / totalPresses) : 0;
-    puts_("GAME OVER - Score: "); put_dec(score);
-    puts_("; MeanReact(ticks): "); put_dec(meanReact);
-    puts_("; WorstReact(ticks): "); put_dec(maxReact);
-    putc_('\n');
+    nb_puts("GAME OVER - Score: "); nb_put_dec(score);
+    nb_puts("; MeanReact(ticks): "); nb_put_dec(meanReact);
+    nb_puts("; WorstReact(ticks): "); nb_put_dec(maxReact);
+    nb_putc('\n');
 }
 
 static void initialize(void)
@@ -632,19 +678,19 @@ static void report_task(void)
 {
     unsigned int i;
     logState(); // G6 game line
-    uart_send_kv("V3-sched load=", load_units);
-    uart_send_kv(" in_lat_max=", in_lat_max);
-    uart_send_kv(" pb_err_max=", pb_err_max);
-    uart_send_kv(" q_hwm=", q_hwm);
-    putc_('\n');
+    nb_kv("V3-sched load=", load_units);
+    nb_kv(" in_lat_max=", in_lat_max);
+    nb_kv(" pb_err_max=", pb_err_max);
+    nb_kv(" q_hwm=", q_hwm);
+    nb_putc('\n');
     for (i = 0; i < 5u; i++) {
-        puts_(tasks[i].name);
-        uart_send_kv(": C=", tasks[i].c_max);
-        uart_send_kv(" miss=", tasks[i].misses);
-        uart_send_kv(" late=", tasks[i].lateness_max);
-        puts_(" | ");
+        nb_puts(tasks[i].name);
+        nb_kv(": C=", tasks[i].c_max);
+        nb_kv(" miss=", tasks[i].misses);
+        nb_kv(" late=", tasks[i].lateness_max);
+        nb_puts(" | ");
     }
-    putc_('\n');
+    nb_putc('\n');
 }
 
 int main(void)
@@ -653,7 +699,10 @@ int main(void)
 
 start:
     gameState = STATE_IDLE;
-    while (checkGameStart() == 0) tick_service(); // wait for input
+    while (checkGameStart() == 0) {
+        tick_service();
+        uart_drain();
+    }
 
     uint32_t loopTime = millis();
     longestLoop = 0;
@@ -661,6 +710,7 @@ start:
 
     while (1) {
         tick_service();
+        uart_drain();
 
         int k = sched_pick(ms_ticks);
         if (k >= 0) sched_run_one(k);

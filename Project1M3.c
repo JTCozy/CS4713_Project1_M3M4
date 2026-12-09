@@ -9,7 +9,7 @@
 #define KEY_DATA    (*(volatile uint32_t *)0xFF200050) // push buttons
 #define KEY_MASK    (*(volatile uint32_t *)0xFF200058)	
 #define KEY_EDGE    (*(volatile uint32_t *)0xFF20005C) // push-button edge capture
-#define SW    		(*(volatile uint32_t *)0xFF200000) // switches
+#define SW    		(*(volatile uint32_t *)0xFF200040) // switches
 	
 #define TMR_STATUS  (*(volatile uint32_t *)0xFF202000)
 #define TMR_CONTROL (*(volatile uint32_t *)0xFF202004)

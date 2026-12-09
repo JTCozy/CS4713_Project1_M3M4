@@ -204,6 +204,12 @@ static int eventQueue_pop(event_t *out)
     return 1;
 }
 
+static void cleanEventQueue(void)
+{
+    event_t dummy;
+    while (eventQueue_pop(&dummy));
+}
+
 //------------------------Non Event Circular Queue Code---------------------------//
 #define QSIZE 99 
 
@@ -229,10 +235,16 @@ static int queue_pop(void)
     return 1;
 }
 
+static int queueIsEmpty(void)
+{
+    if (q_head == q_tail) return 1;
+    return 0;
+}
+/*
 static void cleanQueue(void)
 {
     while(queue_pop() != 0);
-}
+}*/
 
 //------------------- Button ISR (Rule G5 / V2) -------------------//
 void key_isr(void)
@@ -365,10 +377,6 @@ static void sched_run_one(int i)
 //---------------------------State Functions-------------------------//
 
 uint32_t playback1 = 0, playback2 = 0;
-int gameover = 0;
-unsigned int readStart = 0;
-uint16_t currRound = 1;
-
 static int checkGameStart(void){
     event_t ev;
  
@@ -378,13 +386,10 @@ static int checkGameStart(void){
         LEDR = 1u << 9;
 
         roundNum = 1;
-		currRound = 1;
         score = 0;
-		gameover = 0;
 		
 		while(eventQueue_pop(&ev));//clean queue
-		cleanQueue();
-		
+				
         playback1 = millis();
         playback2 = millis();
         return 1;
@@ -395,13 +400,13 @@ static int checkGameStart(void){
     return 0;
 }
 
-
+uint16_t currRound = 1;
 static void giveSequence(void){
-	
-	LEDR = 0x100 + (LEDR & 0X0FF);
+
     if(currRound <= roundNum)
     {
-		//LEDR = LEDR << 1;
+		LEDR = LEDR << 1;
+		puts_("playback");
         if(millis() - playback1 >= 500){
             LFSRSeed = lfsr_fib(LFSRSeed);
             LEDR += 1u << ((unsigned int)(LFSRSeed >> 12) % 4); 
@@ -416,91 +421,55 @@ static void giveSequence(void){
             currRound++;
         }
 		return;
-    }
+    } 
 	
-    LEDR = 0x200 + (LEDR & 0X0FF);
-	readStart = ms_ticks;
+    LEDR = LEDR >> 1; 
     return;
 }
 
-static int gameOverState();
 uint16_t current = 0;
-int checkValue(uint16_t input){
-	
-	if(millis() - readStart >= 3000){ 
-       LEDR = 0;
-    
-       if(score > 0) meanReact = meanReact / score;
-       gameOverState();
-	   return 0;
-    }
-	
+void checkValue(uint16_t input){
     current = queue_pop();
-	
-    if(current == 0) return 1;
+    if(current == 0) return;
     if(current == 1 && input == queueOut){
         score++;
-        return 1;
+        return;
     }
 	
-    gameOverState();
-	
-	LEDR = 0;
-    return 0;    
+	LEDR = (LEDR & 0X300);
+    logGameover();
+    return;    
 }
 
-static int gameOverState(){
-	int gameoverTicks = 0;
-	int gameoverTime = millis();
-	
-	logGameover();
-	while(gameoverTicks < 3){
-	
-    	if(millis() - gameoverTime >= 250){
-        	if((LEDR & 0xF) == 0xF) gameoverTicks++;
-        	LEDR ^= 0xF;
-        	gameoverTime = millis();
-   		}
-		tick_service();
-	}
-	
-	gameover = 1;
-    return 1;
-}
 //-------------------------Task structure------------------------------//
 static void playback_task(void) { 
-	giveSequence();	
+	giveSequence();
+    cleanEventQueue(); // clear any presses during playback	
 }
 
 unsigned int buttonVal = 0;
-int reads = 0;
 static void input_task(void)
 {
+	puts_("input");
+	unsigned int readStart = ms_ticks;
 	event_t ev;
 	
+	if(queueIsEmpty()){
+		roundNum++; currRound = 0;
+	}
+	
     if(eventQueue_pop(&ev)){
+	
 		buttonVal = ev.type;
 	
-		if(checkValue(buttonVal) == 0) return;
+		checkValue(buttonVal);
 	
     	reactionTime = ev.stamp - readStart;
                     
     	if(reactionTime > maxReact) maxReact = reactionTime;
     	meanReact += reactionTime;
-		reads++;
 	}
-	
-	if(reads >= roundNum){
-		roundNum++; currRound = 1;
-		playback1 = millis();                         
-        playback2 = millis();
-		reads = 0;
-		return;
-	}
-	
-	//tick_service();
-	//readStart = millis();
-	return;
+                    
 }
 
 static void display_task(void) { 
@@ -519,7 +488,7 @@ static void load_task(void)
 static void report_task(void)
 {
 	unsigned int i;
-	logState("V3"); //the game line, as in V1/V2 
+	logState("V3"); /* the game line, as in V1/V2 */
 	uart_send_kv("V3-sched load=", load_units);
 	//uart_send_kv("in_lat_max=", in_lat_max);
 	//uart_send_kv("tick_err_max_ms=", tick_err_max);
@@ -532,12 +501,12 @@ static void report_task(void)
 	putc_('\n');
 }
 
+
 int main(void)
 {
     initialize();
 
-start:
-	while(checkGameStart() == 0) tick_service(); //wait for input
+	while(checkGameStart() == 0); //wait for input
 	
 	uint32_t loopTime = 0; 
 	for (int i = 0; i < 5; i++) tasks[i].next_release = ms_ticks;
@@ -550,7 +519,5 @@ start:
 		
 		if(longestLoop < millis() - loopTime) longestLoop = (millis() - loopTime);
         loopTime = millis();
-		
-		if(gameover == 1) goto start;
     }
 }
